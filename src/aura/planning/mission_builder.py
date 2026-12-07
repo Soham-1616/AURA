@@ -32,9 +32,10 @@ class PlanningOutcome:
     error_reason: str | None = None
 
 
-def _resolve_target_enu(
+def resolve_target_enu(
     intent: MissionIntent, world: ScenarioWorld
 ) -> tuple[float, float] | None:
+    """Resolve an intent's named sector or WGS84 coordinates to local ENU (east_m, north_m)."""
     if intent.target_sector is not None:
         return world.sectors_enu.get(intent.target_sector)
     if intent.target_lat_deg is not None and intent.target_lon_deg is not None:
@@ -47,6 +48,70 @@ def _resolve_target_enu(
     return None
 
 
+def assemble_waypoints(
+    intent: MissionIntent,
+    outbound_pts: list[tuple[float, float]],
+    return_pts: list[tuple[float, float]],
+    target_enu: tuple[float, float],
+    profile: VehicleProfile,
+    world: ScenarioWorld,
+    return_to_base: bool,
+) -> list[Waypoint]:
+    """Assemble canonical sequential 3D Waypoints from planned 2.5D ENU polylines."""
+    waypoints: list[Waypoint] = []
+    step = 1
+    alt_m = intent.requested_altitude_m
+    cruise_speed = profile.kinematics.cruise_speed_mps
+
+    def add_wp(
+        action: MissionAction,
+        east_m: float,
+        north_m: float,
+        wp_alt_m: float,
+        hold_s: float = 0.0,
+    ) -> None:
+        nonlocal step
+        lat_deg, lon_deg, _ = world.converter.enu_to_wgs84(
+            east_m, north_m, world.scenario.origin.alt_m
+        )
+        waypoints.append(
+            Waypoint(
+                step=step,
+                action=action,
+                east_m=round(east_m, 4),
+                north_m=round(north_m, 4),
+                altitude_m=round(wp_alt_m, 4),
+                lat_deg=round(lat_deg, 8),
+                lon_deg=round(lon_deg, 8),
+                hold_duration_s=hold_s,
+                speed_mps=(
+                    cruise_speed
+                    if action in (MissionAction.GOTO_WAYPOINT, MissionAction.RETURN_TO_BASE)
+                    else None
+                ),
+            )
+        )
+        step += 1
+
+    add_wp(MissionAction.TAKEOFF, world.home_enu[0], world.home_enu[1], alt_m)
+    for east_m, north_m in outbound_pts[1:]:
+        add_wp(MissionAction.GOTO_WAYPOINT, east_m, north_m, alt_m)
+    if intent.inspect_duration_s > 0.0:
+        add_wp(
+            MissionAction.INSPECT_AREA,
+            target_enu[0],
+            target_enu[1],
+            alt_m,
+            hold_s=intent.inspect_duration_s,
+        )
+    if return_to_base:
+        for east_m, north_m in return_pts[1:]:
+            add_wp(MissionAction.RETURN_TO_BASE, east_m, north_m, alt_m)
+        add_wp(MissionAction.LAND, world.home_enu[0], world.home_enu[1], 0.0)
+
+    return waypoints
+
+
 def build_planned_mission(
     intent: MissionIntent,
     profile: VehicleProfile,
@@ -54,7 +119,7 @@ def build_planned_mission(
 ) -> PlanningOutcome:
     """Deterministically plan, energy-check, and safety-validate a MissionIntent."""
     world = ScenarioWorld(scenario)
-    target_enu = _resolve_target_enu(intent, world)
+    target_enu = resolve_target_enu(intent, world)
     if target_enu is None:
         reason = f"Unknown target_sector '{intent.target_sector}' in scenario '{scenario.scenario_id}'"
         failed_report = SafetyReport(
@@ -154,59 +219,15 @@ def build_planned_mission(
         return_pts = inbound.waypoints_enu
         return_dist_m = inbound.total_distance_m
 
-    # Assemble canonical waypoints
-    waypoints: list[Waypoint] = []
-    step = 1
-    cruise_speed = profile.kinematics.cruise_speed_mps
-
-    def add_wp(
-        action: MissionAction,
-        east_m: float,
-        north_m: float,
-        wp_alt_m: float,
-        hold_s: float = 0.0,
-    ) -> None:
-        nonlocal step
-        lat_deg, lon_deg, _ = world.converter.enu_to_wgs84(
-            east_m, north_m, world.scenario.origin.alt_m
-        )
-        waypoints.append(
-            Waypoint(
-                step=step,
-                action=action,
-                east_m=round(east_m, 4),
-                north_m=round(north_m, 4),
-                altitude_m=round(wp_alt_m, 4),
-                lat_deg=round(lat_deg, 8),
-                lon_deg=round(lon_deg, 8),
-                hold_duration_s=hold_s,
-                speed_mps=cruise_speed if action in (MissionAction.GOTO_WAYPOINT, MissionAction.RETURN_TO_BASE) else None,
-            )
-        )
-        step += 1
-
-    # 1. Takeoff at home
-    add_wp(MissionAction.TAKEOFF, world.home_enu[0], world.home_enu[1], alt_m)
-
-    # 2. Outbound transit waypoints (skip index 0 which is home)
-    for east_m, north_m in outbound.waypoints_enu[1:]:
-        add_wp(MissionAction.GOTO_WAYPOINT, east_m, north_m, alt_m)
-
-    # 3. Inspect hover at destination
-    if intent.inspect_duration_s > 0.0:
-        add_wp(
-            MissionAction.INSPECT_AREA,
-            target_enu[0],
-            target_enu[1],
-            alt_m,
-            hold_s=intent.inspect_duration_s,
-        )
-
-    # 4. Return transit + Land
-    if return_to_base:
-        for east_m, north_m in return_pts[1:]:
-            add_wp(MissionAction.RETURN_TO_BASE, east_m, north_m, alt_m)
-        add_wp(MissionAction.LAND, world.home_enu[0], world.home_enu[1], 0.0)
+    waypoints = assemble_waypoints(
+        intent=intent,
+        outbound_pts=outbound.waypoints_enu,
+        return_pts=return_pts,
+        target_enu=target_enu,
+        profile=profile,
+        world=world,
+        return_to_base=return_to_base,
+    )
 
     total_distance_m = round(outbound.total_distance_m + return_dist_m, 4)
     duration_s = estimate_flight_duration_s(

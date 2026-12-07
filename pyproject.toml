@@ -14,6 +14,8 @@ dependencies = [
     "pyproj==3.8.0",
     "shapely==2.2.0",
     "numpy==2.5.5",
+    "langgraph==1.2.25",
+    "ollama==0.6.5",
 ]
 
 [project.optional-dependencies]

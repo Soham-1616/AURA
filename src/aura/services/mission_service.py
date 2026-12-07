@@ -62,6 +62,23 @@ class MissionExecutionService:
             mission_id=mission_id, actor=f"operator:{operator_id}", reason=reason
         )
 
+    def record_audit_event(
+        self,
+        mission_id: str,
+        event_type: AuditEventType,
+        actor: str,
+        phase: ExecutionPhase | None = None,
+        payload: dict[str, object] | None = None,
+    ) -> str:
+        """Append an immutable audit event through the service boundary."""
+        return self._repo.append_event(
+            mission_id=mission_id,
+            event_type=event_type,
+            actor=actor,
+            phase=phase,
+            payload=payload,
+        )
+
     def start_mission(self, mission_id: str) -> ExecutionState:
         """Verify persisted safety & operator approval, then launch simulator execution."""
         record = self._repo.get_mission(mission_id)
