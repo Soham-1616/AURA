@@ -1,6 +1,5 @@
 # AURA — Universal Autonomous Mission Management & Decision Engine
 
-**Current Stage:** Step 2 — SQLite Audit Repository & Python Kinematic UAV Simulator Adapter
 
 AURA is an offline-first, neuro-symbolic mission management and decision engine for autonomous vehicles, initially targeting a single simulated multirotor UAV profile (`uav_drone`).
 
