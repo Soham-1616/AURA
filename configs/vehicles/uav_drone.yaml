@@ -1,0 +1,43 @@
+# Simulated Multirotor UAV Profile for AURA (Demonstration Parameters)
+# All parameters use explicit unit suffixes.
+
+vehicle_id: uav_drone
+vehicle_type: multirotor_uav
+description: "Simulated quadrotor inspection UAV for offline AURA mission planning."
+navigation_dimension: 3
+pathfinding_mode: "2.5d"
+
+limits:
+  max_altitude_m: 120.0
+  min_altitude_m: 5.0
+  max_range_m: 10000.0
+  min_battery_reserve_pct: 25.0
+  obstacle_clearance_m: 15.0
+
+kinematics:
+  cruise_speed_mps: 10.0
+  climb_rate_mps: 3.0
+  descent_rate_mps: 2.0
+
+# Segmented energy consumption model (explicitly simulated demonstration values)
+energy_model:
+  takeoff_base_pct: 1.5
+  climb_pct_per_100m: 2.5
+  cruise_pct_per_km: 3.5
+  hover_inspect_pct_per_min: 4.0
+  descent_pct_per_100m: 1.0
+  landing_base_pct: 0.5
+
+navigation:
+  coordinate_frame: local_enu
+  grid_resolution_m: 20.0
+  allowed_actions:
+    - TAKEOFF
+    - GOTO_WAYPOINT
+    - INSPECT_AREA
+    - RETURN_TO_BASE
+    - LAND
+
+safety:
+  require_operator_approval: true
+  require_return_to_base: true

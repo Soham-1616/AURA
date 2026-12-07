@@ -1,0 +1,76 @@
+{
+  "scenario_id": "harbor_alpha",
+  "name": "Harbor Alpha Simulated Test Range",
+  "description": "Explicitly simulated coastal harbor test scenario for UAV mission validation.",
+  "is_simulated": true,
+  "origin": {
+    "lat": 18.92,
+    "lon": 72.75,
+    "alt_m": 0.0
+  },
+  "home_base": {
+    "name": "base_alpha",
+    "lat": 18.92,
+    "lon": 72.75,
+    "alt_m": 0.0
+  },
+  "boundaries_enu": {
+    "min_east_m": -200.0,
+    "max_east_m": 2200.0,
+    "min_north_m": -200.0,
+    "max_north_m": 2200.0
+  },
+  "altitude_restrictions": {
+    "min_altitude_m": 5.0,
+    "max_altitude_m": 100.0
+  },
+  "named_sectors": {
+    "sector_alpha": {
+      "description": "Primary container pier inspection sector",
+      "lat": 18.93,
+      "lon": 72.762,
+      "recommended_alt_m": 50.0,
+      "default_inspect_duration_s": 30.0
+    },
+    "sector_bravo": {
+      "description": "Nearshore buoy and breakwater sector",
+      "lat": 18.924,
+      "lon": 72.754,
+      "recommended_alt_m": 40.0,
+      "default_inspect_duration_s": 20.0
+    },
+    "sector_charlie": {
+      "description": "Outer channel long-range sector",
+      "lat": 18.936,
+      "lon": 72.766,
+      "recommended_alt_m": 60.0,
+      "default_inspect_duration_s": 45.0
+    }
+  },
+  "no_go_zones": [
+    {
+      "zone_id": "zone_alpha",
+      "description": "Restricted crane corridor blocking direct path to Sector Alpha",
+      "min_altitude_m": 0.0,
+      "max_altitude_m": 150.0,
+      "polygon_wgs84": [
+        { "lat": 18.9235, "lon": 72.7545 },
+        { "lat": 18.9235, "lon": 72.7575 },
+        { "lat": 18.9268, "lon": 72.7575 },
+        { "lat": 18.9268, "lon": 72.7545 }
+      ]
+    },
+    {
+      "zone_id": "zone_bravo_low",
+      "description": "Low-altitude berth exclusion zone (0m to 35m AGL)",
+      "min_altitude_m": 0.0,
+      "max_altitude_m": 35.0,
+      "polygon_wgs84": [
+        { "lat": 18.921, "lon": 72.758 },
+        { "lat": 18.921, "lon": 72.761 },
+        { "lat": 18.923, "lon": 72.761 },
+        { "lat": 18.923, "lon": 72.758 }
+      ]
+    }
+  ]
+}
