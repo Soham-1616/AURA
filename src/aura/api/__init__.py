@@ -1,11 +1,9 @@
-"""FastAPI backend package for AURA mission management.
+"""FastAPI backend package for AURA mission management."""
 
-Phase 1 provides configuration, strict API schemas, and centralized exception
-handling. Subsequent phases add background execution, dependencies, routes, and
-the FastAPI application factory.
-"""
-
+from aura.api.app import app, create_app
+from aura.api.background import SimulationBackgroundRunner
 from aura.api.config import AppSettings, get_settings
+from aura.api.dependencies import AppContainer, get_container
 from aura.api.exceptions import (
     ApiError,
     AuthorizationDeniedError,
@@ -40,6 +38,7 @@ __all__ = [
     "ApiError",
     "ApiErrorDetail",
     "ApiErrorResponse",
+    "AppContainer",
     "AppSettings",
     "AuditHistoryResponse",
     "AuthorizationDeniedError",
@@ -59,9 +58,13 @@ __all__ = [
     "ScenarioMetadataResponse",
     "ScenarioSectorDTO",
     "ServiceUnavailableError",
+    "SimulationBackgroundRunner",
     "StateConflictError",
     "TelemetryHistoryResponse",
     "TelemetryResponse",
+    "app",
+    "create_app",
+    "get_container",
     "get_settings",
     "register_exception_handlers",
 ]

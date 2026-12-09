@@ -35,9 +35,17 @@ src/aura/
   orchestrator/
     state.py                      # Typed LangGraph state, ApprovalReviewPacket, WorkflowResult
     workflow.py                   # THINK -> PLAN -> ACT -> VERIFY LangGraph + interrupt() approval
+  api/
+    config.py                     # Pydantic Settings (AURA_*) environment configuration
+    schemas.py                    # Strict FastAPI request/response DTOs reusing domain schemas
+    exceptions.py                 # Centralized HTTP exception mapping (no stack trace leakage)
+    background.py                 # Asyncio SimulationBackgroundRunner (single-task lock, cancellation)
+    dependencies.py               # Shared AppContainer managing DB, simulator, orchestrators, runner
+    app.py                        # FastAPI application factory, lifespan, CORS, structured logging
+    routes/                       # /api/v1 routers: health, missions, approvals, telemetry
 tests/
-  unit/                           # Unit tests for core, planning, safety, sim, DB, Ollama, parser
-  integration/                    # End-to-end service and LangGraph orchestrator tests
+  unit/                           # Unit tests for core, planning, safety, sim, DB, AI, API config
+  integration/                    # Service, LangGraph orchestrator, and FastAPI backend tests
 ```
 
 ## Setup & Local Ollama Requirements
@@ -63,109 +71,80 @@ pip install -e ".[dev]"
    ollama pull qwen2.5:3b
    ```
 
-### 3. Local Model Configuration
+## FastAPI Backend & Configuration
 
-Configured via `OllamaClientConfig`:
-- `host`: `"http://localhost:11434"`
-- `primary_model`: `"qwen2.5:7b"`
-- `fallback_model`: `"qwen2.5:3b"` (used automatically if `qwen2.5:7b` is unavailable or times out; output still passes strict Pydantic validation)
-- `temperature`: `0.0` (deterministic structured extraction)
-- `timeout_s`: `60.0`
+### Environment Variables (`AURA_*`)
 
-## Running Step 3 Components
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `AURA_API_ENV` | `development` | Environment mode (`development`, `staging`, `production`, `test`) |
+| `AURA_API_HOST` | `127.0.0.1` | Bind host for Uvicorn |
+| `AURA_API_PORT` | `8000` | Bind port for Uvicorn |
+| `AURA_LOG_LEVEL` | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `AURA_DB_PATH` | `data/aura_audit.db` | SQLite audit database path |
+| `AURA_VEHICLE_PROFILE_PATH` | `configs/vehicles/uav_drone.yaml` | Active YAML vehicle profile |
+| `AURA_SCENARIOS_DIR` | `scenarios` | Directory of JSON scenario world definitions |
+| `AURA_SIM_TICK_INTERVAL_S` | `0.25` | Async background loop sleep interval (seconds) |
+| `AURA_SIM_STEP_DT_S` | `1.0` | Simulated physics step per tick (seconds) |
+| `AURA_OLLAMA_HOST` | `http://localhost:11434` | Local Ollama daemon URL |
+| `AURA_OLLAMA_PRIMARY_MODEL` | `qwen2.5:7b` | Primary local model |
+| `AURA_OLLAMA_FALLBACK_MODEL` | `qwen2.5:3b` | Fallback local model (empty string disables) |
+| `AURA_CORS_ALLOW_ORIGINS` | `["http://localhost:8501","http://127.0.0.1:8501"]` | Allowed CORS origins |
 
-### Run the Complete Offline Test Suite (90 tests, no running Ollama daemon required)
+### Starting the FastAPI Backend
 
 ```powershell
+.\.venv\Scripts\uvicorn.exe aura.api.app:app --host 127.0.0.1 --port 8000
+```
+
+Interactive OpenAPI documentation is available at `http://127.0.0.1:8000/docs`.
+
+### REST API Endpoints (`/api/v1`)
+
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/health` | Backend, SQLite, simulator, and live Ollama health status |
+| `GET` | `/api/v1/scenarios` | Available scenarios with ENU sectors and no-go polygons |
+| `POST` | `/api/v1/missions` | Interpret NL instruction, plan route/energy, and evaluate safety |
+| `GET` | `/api/v1/missions` | List persisted mission history |
+| `GET` | `/api/v1/missions/{mission_id}` | Retrieve mission plan, review packet, and execution state |
+| `GET` | `/api/v1/missions/{mission_id}/audit` | Retrieve chronological append-only audit events |
+| `POST` | `/api/v1/missions/{mission_id}/approve` | Approve exact `plan_hash` and start background simulation |
+| `POST` | `/api/v1/missions/{mission_id}/reject` | Reject mission and record operator rejection in SQLite |
+| `GET` | `/api/v1/missions/{mission_id}/telemetry` | Latest simulated vehicle telemetry |
+| `GET` | `/api/v1/missions/{mission_id}/telemetry/history` | Historical simulated telemetry snapshots |
+| `POST` | `/api/v1/missions/{mission_id}/pause` | Pause running simulation |
+| `POST` | `/api/v1/missions/{mission_id}/resume` | Resume paused simulation |
+| `POST` | `/api/v1/missions/{mission_id}/stop` | Gracefully stop active/paused mission |
+| `POST` | `/api/v1/missions/{mission_id}/emergency-stop` | Immediately halt vehicle and cancel background task |
+
+### Example API Workflow (`curl`)
+
+```bash
+# 1. Check backend & Ollama readiness
+curl http://127.0.0.1:8000/api/v1/health
+
+# 2. Submit natural-language mission (returns mission_id and review_packet.plan_hash)
+curl -X POST http://127.0.0.1:8000/api/v1/missions \
+  -H "Content-Type: application/json" \
+  -d '{"instruction":"Inspect Sector Alpha at 50 meters altitude, hover for 60 seconds and return home.","scenario_id":"harbor_alpha","operator_id":"operator_1"}'
+
+# 3. Approve mission using the exact SHA-256 plan_hash -> starts async simulation
+curl -X POST http://127.0.0.1:8000/api/v1/missions/MSN-XXXXXXXXXXXX/approve \
+  -H "Content-Type: application/json" \
+  -d '{"operator_id":"operator_1","plan_hash":"<64_CHAR_SHA256_HASH>","approved":true}'
+
+# 4. Monitor simulated telemetry & audit trail (or trigger emergency stop)
+curl http://127.0.0.1:8000/api/v1/missions/MSN-XXXXXXXXXXXX/telemetry
+curl http://127.0.0.1:8000/api/v1/missions/MSN-XXXXXXXXXXXX/audit
+curl -X POST http://127.0.0.1:8000/api/v1/missions/MSN-XXXXXXXXXXXX/emergency-stop \
+  -H "Content-Type: application/json" \
+  -d '{"operator_id":"operator_1","reason":"Manual abort"}'
+```
+
+## Running Tests
+
+```powershell
+# Run the complete regression & API integration suite (offline, mocked Ollama)
 .\.venv\Scripts\python.exe -m pytest
 ```
-
-### Run the Natural-Language Mission Parser (requires running `ollama serve`)
-
-```powershell
-.\.venv\Scripts\python.exe -c "
-from aura.ai import NaturalLanguageMissionParser, OllamaClientConfig, OllamaStructuredClient
-from aura.core import load_scenario, load_vehicle_profile
-
-profile = load_vehicle_profile('configs/vehicles/uav_drone.yaml')
-scenario = load_scenario('scenarios/harbor_alpha.json')
-parser = NaturalLanguageMissionParser(OllamaStructuredClient(OllamaClientConfig()))
-res = parser.parse(
-    mission_id='MSN-NL-001',
-    instruction='Inspect Sector Alpha at 50 meters altitude, hover for 60 seconds and return home.',
-    profile=profile,
-    scenario=scenario,
-)
-print('Status:', res.status.value, '| Model:', res.model_used)
-print(res.intent.model_dump_json(indent=2) if res.intent else res.error_message)
-"
-```
-
-Example structured `MissionIntent` output:
-
-```json
-{
-  "mission_id": "MSN-NL-001",
-  "vehicle_id": "uav_drone",
-  "scenario_id": "harbor_alpha",
-  "goal_type": "inspect_area",
-  "target_sector": "sector_alpha",
-  "target_lat_deg": null,
-  "target_lon_deg": null,
-  "requested_altitude_m": 50.0,
-  "inspect_duration_s": 60.0,
-  "avoid_zone_ids": [],
-  "return_to_base": true,
-  "initial_battery_pct": 100.0
-}
-```
-
-### Execute the LangGraph Workflow with Human Approval (requires running `ollama serve`)
-
-```powershell
-.\.venv\Scripts\python.exe -c "
-from aura.ai import NaturalLanguageMissionParser, OllamaStructuredClient
-from aura.core import load_scenario, load_vehicle_profile
-from aura.orchestrator import MissionOrchestrator
-from aura.services import MissionExecutionService
-from aura.simulation import PythonKinematicUAVAdapter
-from aura.storage import SQLiteAuditRepository
-
-profile = load_vehicle_profile('configs/vehicles/uav_drone.yaml')
-scenario = load_scenario('scenarios/harbor_alpha.json')
-repo = SQLiteAuditRepository('data/aura_audit.db')
-sim = PythonKinematicUAVAdapter(profile, scenario)
-service = MissionExecutionService(repo, sim)
-service.initialize_simulator()
-
-orchestrator = MissionOrchestrator(
-    parser=NaturalLanguageMissionParser(OllamaStructuredClient()),
-    execution_service=service,
-    profile=profile,
-    scenario=scenario,
-)
-
-# 1. Start workflow -> pauses via LangGraph interrupt() at HUMAN_APPROVAL
-paused = orchestrator.start_mission_workflow(
-    mission_id='MSN-LG-LIVE-001',
-    instruction='Inspect Sector Alpha at 50 meters altitude, hover for 60 seconds and return home.',
-)
-print('Paused status:', paused.status, '| Plan hash:', paused.approval_packet.plan_hash)
-
-# 2. Resume with explicit operator approval bound to the exact plan hash
-final = orchestrator.submit_approval_decision(
-    mission_id='MSN-LG-LIVE-001',
-    approved=True,
-    operator_id='operator_1',
-    plan_hash=paused.approval_packet.plan_hash,
-)
-print('Final status:', final.status, '| Battery (%):', final.telemetry_snapshot.battery_pct)
-repo.close()
-"
-```
-
-### How Human Approval Works
-1. `MissionOrchestrator` runs `INTERPRET -> VALIDATE_SCHEMA -> PLAN_ROUTE -> ESTIMATE_ENERGY -> SAFETY_GATE`.
-2. Any mission rejected by the deterministic safety gate stops immediately (`SAFETY_REJECTED`) and never reaches approval or dispatch.
-3. Safety-approved missions pause inside `HUMAN_APPROVAL` using LangGraph `interrupt()` and `MemorySaver` checkpointing, emitting an `ApprovalReviewPacket` (original prompt, `MissionIntent`, route waypoints, energy report, safety rules, and SHA-256 `plan_hash`).
-4. Resuming with `submit_approval_decision(...)` verifies `approved=True` and `decision.plan_hash == planned_mission.plan_hash`, records the decision in SQLite, and only then dispatches execution to `MissionExecutionService`.
