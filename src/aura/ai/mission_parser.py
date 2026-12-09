@@ -39,19 +39,62 @@ class LLMExtractionStatus(str, Enum):
 class LLMExtractedMission(StrictBaseModel):
     """Intermediate structured JSON schema requested from Ollama."""
 
-    status: LLMExtractionStatus
-    goal_type: MissionGoalType | None = None
-    target_sector: str | None = None
-    target_lat_deg: float | None = None
-    target_lon_deg: float | None = None
-    requested_altitude_m: float | None = None
-    inspect_duration_s: float | None = None
-    requested_actions: list[str] = Field(default_factory=list)
-    avoid_zone_ids: list[str] = Field(default_factory=list)
-    return_to_base: bool | None = None
-    missing_fields: list[str] = Field(default_factory=list)
-    clarification_questions: list[str] = Field(default_factory=list)
-    rejection_reason: str | None = None
+    status: LLMExtractionStatus = Field(
+        ...,
+        description=(
+            "'complete' if target (named sector or explicit numeric lat/lon) AND altitude are given "
+            "and all actions are permitted; 'clarification_needed' if target or altitude is missing/ambiguous; "
+            "'invalid_request' if an unknown sector, negative/zero altitude, or unsupported action is requested."
+        ),
+    )
+    goal_type: MissionGoalType | None = Field(
+        default=None,
+        description="Mission goal: 'inspect_area', 'waypoint_transit', or 'survey'.",
+    )
+    target_sector: str | None = Field(
+        default=None,
+        description="Exact sector ID from Available Named Sectors (e.g. 'sector_alpha' for 'Sector Alpha').",
+    )
+    target_lat_deg: float | None = Field(
+        default=None,
+        description="Only set if the user explicitly wrote a numeric latitude; otherwise null.",
+    )
+    target_lon_deg: float | None = Field(
+        default=None,
+        description="Only set if the user explicitly wrote a numeric longitude; otherwise null.",
+    )
+    requested_altitude_m: float | None = Field(
+        default=None,
+        description="Requested flight altitude in meters extracted from the prompt (e.g. 50.0).",
+    )
+    inspect_duration_s: float | None = Field(
+        default=None,
+        description="Hover/inspection duration in seconds (e.g. 60.0 for 'hover for 60 seconds').",
+    )
+    requested_actions: list[str] = Field(
+        default_factory=list,
+        description="List of action names (must be from Permitted Actions, or the unsupported action name if invalid).",
+    )
+    avoid_zone_ids: list[str] = Field(
+        default_factory=list,
+        description="Optional list of zone_ids from Known No-Go Zones to avoid.",
+    )
+    return_to_base: bool | None = Field(
+        default=None,
+        description="True if user asks to return home/base, False if explicitly one-way.",
+    )
+    missing_fields: list[str] = Field(
+        default_factory=list,
+        description="Field names missing when status is 'clarification_needed'.",
+    )
+    clarification_questions: list[str] = Field(
+        default_factory=list,
+        description="Questions for the operator when status is 'clarification_needed'.",
+    )
+    rejection_reason: str | None = Field(
+        default=None,
+        description="Reason when status is 'invalid_request'.",
+    )
 
 
 class ParseStatus(str, Enum):
@@ -87,23 +130,31 @@ def _build_system_prompt(profile: VehicleProfile, scenario: ScenarioConfig) -> s
 
     return (
         "You are AURA's Mission Intent Parser for an offline autonomous UAV.\n"
-        "Convert the operator's natural-language instruction into strict JSON matching the schema.\n\n"
+        "Extract structured JSON from the operator's natural-language instruction.\n\n"
         f"Active Vehicle Profile: {profile.vehicle_id} ({profile.vehicle_type})\n"
         f"Permitted Actions: [{allowed_actions}]\n"
         f"Vehicle Altitude Range: {profile.limits.min_altitude_m}m to {profile.limits.max_altitude_m}m\n"
         f"Active Scenario: {scenario.scenario_id}\n"
-        f"Available Named Sectors (ONLY use exact IDs from this list):\n{sectors_desc}\n"
+        f"Available Named Sectors (map human names like 'Sector Alpha' to exact IDs):\n{sectors_desc}\n"
         f"Known No-Go Zones: [{zones_desc}]\n\n"
-        "STRICT RULES:\n"
-        "1. NEVER invent or guess latitude/longitude coordinates. Only populate target_lat_deg and "
-        "target_lon_deg if the operator explicitly wrote numeric coordinates in their message.\n"
-        "2. ONLY use sector IDs from the Available Named Sectors list. If the user names a location "
-        "not in the list, set status='invalid_request' or 'clarification_needed'.\n"
-        "3. ONLY map to Permitted Actions. If the user asks for an unsupported action (e.g. drop payload, "
-        "land on water, attack, etc.), set status='invalid_request' and populate requested_actions.\n"
-        "4. If target location OR target altitude is missing or ambiguous, set status='clarification_needed', "
-        "list missing_fields, and write clear clarification_questions.\n"
-        "5. Do not fabricate missing parameters."
+        "EXTRACTION RULES:\n"
+        "1. NAMED SECTORS DO NOT NEED COORDINATES: When the user names a valid sector (e.g. 'Sector Alpha' -> "
+        "'sector_alpha'), set target_sector to that exact ID and leave target_lat_deg=null and target_lon_deg=null.\n"
+        "2. NEVER INVENT COORDINATES: Only set target_lat_deg and target_lon_deg if the operator explicitly typed "
+        "numeric latitude and longitude values.\n"
+        "3. ACTIONS MAPPING: Normal UAV flight verbs ('fly to', 'go to' -> GOTO_WAYPOINT; 'inspect', 'hover' -> "
+        "INSPECT_AREA; 'return home', 'return to base' -> RETURN_TO_BASE; 'takeoff' -> TAKEOFF; 'land' -> LAND) "
+        "map to Permitted Actions. Only set status='invalid_request' for unsupported actions (e.g. 'drop payload', "
+        "'deliver cargo', 'attack') or unknown sector names not in Available Named Sectors.\n"
+        "4. COMPLETE vs CLARIFICATION: If both a valid target (named sector or explicit lat/lon) and a positive "
+        "requested_altitude_m are present, set status='complete'. If target or altitude is missing/ambiguous, set "
+        "status='clarification_needed' with missing_fields and clarification_questions.\n"
+        "5. Never fabricate missing parameters.\n\n"
+        "Example valid extraction for 'Inspect Sector Bravo at 40m, hover for 20s and return home':\n"
+        '{"status":"complete","goal_type":"inspect_area","target_sector":"sector_bravo",'
+        '"target_lat_deg":null,"target_lon_deg":null,"requested_altitude_m":40.0,'
+        '"inspect_duration_s":20.0,"requested_actions":["TAKEOFF","GOTO_WAYPOINT","INSPECT_AREA","RETURN_TO_BASE","LAND"],'
+        '"avoid_zone_ids":[],"return_to_base":true,"missing_fields":[],"clarification_questions":[],"rejection_reason":null}'
     )
 
 

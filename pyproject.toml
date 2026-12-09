@@ -35,3 +35,6 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-v"
+markers = [
+    "live_ollama: tests requiring a running local Ollama daemon (opt-in via AURA_RUN_LIVE_OLLAMA=1)",
+]
